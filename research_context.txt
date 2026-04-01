@@ -1,0 +1,407 @@
+User Story: As an e-commerce store owner, I want to receive AI-generated recommendations on which products to discount so that I can clear inventory without hurting my overall profit margins.
+Summary of Search Result: Based on the search results, here is a technical summary of using AI for product discount recommendations to clear inventory while protecting margins.
+
+### Core Technical Approach
+Modern AI recommendation systems for this use case typically employ a **two-stage architecture**:
+1.  **Candidate Generation:** Rapidly filters the entire catalog to a subset of potentially relevant products.
+2.  **Ranking:** Scores and ranks candidates using a model that **optimizes for multiple competing business objectives**, not just relevance. Key ranking factors include:
+    *   Current inventory levels and turnover rates.
+    *   Product profit margins and contribution.
+    *   Historical sales velocity and demand forecasting.
+    *   Customer segment behavior and price elasticity.
+
+### Key Technical Considerations for Developers
+*   **Model Architecture:** Effective systems often use **hybrid models**, combining collaborative filtering (for behavioral patterns) with content-based filtering (for product attributes) to handle new or low-interaction inventory items (the "cold start" problem).
+*   **Dynamic Weighting:** The ranking model must support **adjustable weightings** (e.g., heavily prioritize overstocked items during clearance) based on real-time business context and strategy.
+*   **Data Integration & Quality:** Success depends on integrating clean, structured data from multiple sources: product catalogs (with cost/margin data), inventory management systems, CRM, and real-time user interaction events.
+*   **Real-Time Processing:** Recommendations must be generated with low latency (<200ms) to avoid friction, requiring efficient data pipelines and potentially pre-computation/caching strategies.
+*   **Scalability:** Systems must handle millions of recommendation requests daily across large catalogs, often using distributed computing and approximate nearest neighbor algorithms.
+
+### Implementation Pathways
+1.  **Build In-House:** Offers maximum control and customization but requires significant data science and MLOps resources to manage model training, serving infrastructure, and scaling.
+2.  **Use No-Code/Low-Code AI Platforms (e.g., MindStudio):** These platforms abstract the infrastructure complexity, allowing teams to define recommendation logic, business rules, and data integrations through visual workflows or configuration, accelerating deployment.
+3.  **Leverage Cloud APIs (e.g., Google Recommendations AI, AWS Personalize):** Provides pre-built models and scalable infrastructure as a service, suitable for rapid prototyping or handling inference at moderate scale, though with less granular control over model logic.
+
+### Specialized Tools Mentioned
+For the specific task of profit-optimized discounting, tools like **Intelligems** are highlighted. They focus on **A/B testing** price points, shipping thresholds, and discount structures to empirically find the combination that maximizes gross profit, not just conversion volume.
+
+**Bottom Line:** The technical challenge is shifting from a recommendation system that maximizes user engagement to one that acts as a **profit-optimizing engine**. This requires a system architected to ingest margin data, apply dynamic business rules, and evaluate success based on profitability metrics (e.g., gross margin retained) alongside traditional engagement KPIs.
+
+DB Schema: This SQL schema is designed to support a **Profit-Optimized AI Recommendation Engine**. It covers product cataloging (with margin data), inventory health, historical sales velocity, and the AI-generated recommendation lifecycle.
+
+```sql
+-- --- 
+-- 1. Core Product & Financial Data
+-- Stores cost and margin data necessary for calculating "Profit Protection"
+-- ---
+CREATE TABLE products (
+    product_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    sku VARCHAR(100) UNIQUE NOT NULL,
+    name VARCHAR(255) NOT NULL,
+    category VARCHAR(100),
+    base_price DECIMAL(10, 2) NOT NULL,      -- Current selling price
+    unit_cost DECIMAL(10, 2) NOT NULL,       -- Landed cost to calculate margin
+    margin_percentage DECIMAL(5, 2) GENERATED ALWAYS AS (
+        ((base_price - unit_cost) / NULLIF(base_price, 0)) * 100
+    ) STORED,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- --- 
+-- 2. Inventory & Velocity Tracking
+-- Tracks supply-side data (Overstock levels and Sales Velocity)
+-- ---
+CREATE TABLE inventory_status (
+    product_id UUID PRIMARY KEY REFERENCES products(product_id),
+    stock_on_hand INTEGER NOT NULL DEFAULT 0,
+    reorder_point INTEGER,
+    days_to_clear_forecast INTEGER,          -- AI/Logic calculated: how long until stock hits 0
+    sales_velocity_30d DECIMAL(10, 2),       -- Avg units sold per day (last 30 days)
+    last_restock_date DATE,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- --- 
+-- 3. AI Recommendation Batches
+-- Organizations/Users can trigger a "Clearing Run" with specific business weights
+-- ---
+CREATE TABLE discount_recommendation_runs (
+    run_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    started_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    status VARCHAR(50),                      -- 'processing', 'completed', 'applied'
+    -- Weightings allows the AI to pivot strategy (e.g., "Clear volume" vs "Maintain Margin")
+    weight_inventory_clearance FLOAT DEFAULT 0.5,
+    weight_margin_protection FLOAT DEFAULT 0.5,
+    min_acceptable_margin DECIMAL(5, 2) DEFAULT 5.00
+);
+
+-- --- 
+-- 4. Individual Recommendations
+-- The output of the Candidate Generation & Ranking stages
+-- ---
+CREATE TABLE discount_recommendations (
+    recommendation_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    run_id UUID REFERENCES discount_recommendation_runs(run_id),
+    product_id UUID REFERENCES products(product_id),
+    
+    -- AI Proposed Values
+    proposed_discount_pct DECIMAL(5, 2) NOT NULL,
+    predicted_lift_pct DECIMAL(5, 2),        -- Predicted increase in sales velocity
+    predicted_margin_retained DECIMAL(5, 2), -- Calculated margin AFTER discount
+    
+    -- Ranking & Scoring
+    priority_score FLOAT,                    -- Higher = Better candidate for clearance
+    reasoning_tags TEXT[],                   -- e.g., ['high_inventory', 'low_velocity', 'seasonal_end']
+    
+    decision_status VARCHAR(50) DEFAULT 'pending', -- 'pending', 'approved', 'rejected'
+    applied_at TIMESTAMP WITH TIME ZONE
+);
+
+-- --- 
+-- 5. Performance Tracking (Post-Discount Analysis)
+-- Closes the loop to see if the AI was actually correct
+-- ---
+CREATE TABLE recommendation_performance (
+    performance_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    recommendation_id UUID REFERENCES discount_recommendations(recommendation_id),
+    actual_units_sold INTEGER,
+    actual_margin_realized DECIMAL(10, 2),
+    is_successful BOOLEAN,                   -- Logic: Was inventory cleared without hurting net profit?
+    observed_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- --- 
+-- 6. Indices for Real-Time Processing
+-- High performance for the Ranking engine
+-- ---
+CREATE INDEX idx_inventory_velocity ON inventory_status(sales_velocity_30d);
+CREATE INDEX idx_products_margin ON products(margin_percentage);
+CREATE INDEX idx_recommendation_run ON discount_recommendations(run_id, priority_score DESC);
+```
+
+### Key Architectural Features:
+
+1.  **Margin Protection (Financial Integrity):**
+    *   The `products` table uses a `unit_cost` field and a `GENERATED` column for `margin_percentage`. This ensures the AI always knows the "floor" price before a discount makes a product unprofitable.
+2.  **Dynamic Weighting (Business Logic):**
+    *   The `discount_recommendation_runs` table includes `weight` fields. This allows the store owner to tell the AI: *"I don't care about margin right now, just clear the shelf"* vs. *"Only recommend discounts if I still make at least 15% profit."*
+3.  **Two-Stage Audit Trail:**
+    *   Recommendations are stored in a `pending` state. This creates a "Human-in-the-loop" workflow where the store owner can approve or reject AI suggestions before they go live on the storefront.
+4.  **Feedback Loop:**
+    *   The `recommendation_performance` table allows for "Reinforcement Learning." By storing the `actual_units_sold`, the system can tune its future `predicted_lift_pct` accuracy.
+5.  **Velocity Tracking:**
+    *   The `inventory_status` table tracks `sales_velocity_30d` and `days_to_clear_forecast`. This addresses the research requirement for identifying "cold start" or low-interaction items that need a price nudge.
+
+--------------------------------------------------
+
+User Story: As a marketing manager, I want the platform to segment my customers based on their predicted lifetime value so that I can create highly targeted email campaigns for my most loyal shoppers.
+Summary of Search Result: Based on the search results, here is a technical summary for implementing customer segmentation by predicted Lifetime Value (CLV):
+
+### Core Concept & Business Goal
+The objective is to segment customers using **predictive CLV** to enable highly targeted, automated email campaigns. This shifts marketing from reactive to proactive by forecasting future customer value.
+
+### Platform-Specific Implementation (e.g., Klaviyo)
+For teams using platforms like Klaviyo or Mailchimp, the process is largely UI-driven but has specific data prerequisites:
+*   **Prerequisites**: Requires an e-commerce integration (Shopify, BigCommerce, API) with sufficient historical data: at least **500 purchasing customers**, **180 days of order history**, orders within the last 30 days, and some customers with 3+ orders.
+*   **Segmentation Method**: Use a **"Predictive analytics about someone"** condition to create segments based on **Predicted CLV**, **Historic CLV**, or **Total CLV**.
+*   **Data Export & Analysis**: CLV and **Churn Risk Prediction** (a score from 0-1) can be exported via CSV for deeper analysis, such as calculating average CLV per segment or estimating future revenue.
+
+### Technical & Predictive Analytics Approach
+For teams building custom models or using ML platforms (e.g., AWS SageMaker, Google AutoML):
+*   **Key Techniques**: Utilize **clustering algorithms** (K-Means, hierarchical) for segmentation and **propensity modeling** (logistic regression, decision trees) to predict actions like churn or future purchases.
+*   **Data Pipeline**: Consolidate **transactional**, **behavioral**, and **demographic** data. Critical feature engineering includes **RFM (Recency, Frequency, Monetary)** metrics.
+*   **Model Lifecycle**: Split data for training/validation (e.g., 70/30), use cross-validation to avoid overfitting, and connect models to operational systems (CRM, marketing platforms) via **APIs** for **batch** or **real-time streaming** updates.
+*   **Automation**: Define segmentation rules (e.g., by predicted CLV threshold) and monitor performance metrics (retention rates, campaign ROI) to iteratively refine models.
+
+### Key Takeaways for Technical Teams
+1.  **Data is Foundational**: Accurate, consolidated customer data meeting volume and recency thresholds is non-negotiable for reliable predictions.
+2.  **Two Paths**: Choose between leveraging a marketing platform's built-in predictive analytics (faster, less custom) or building/implementing custom ML models (flexible, resource-intensive).
+3.  **Automation is Critical**: To be actionable, segmentation must be automated—either through the platform's UI or via API integrations that update customer segments dynamically.
+4.  **Compliance & Quality**: Implement data anonymization and adhere to privacy regulations (CCPA, GDPR). Regularly audit data quality and model performance to prevent bias and decay.
+
+DB Schema: This SQL schema is designed to support a **Predictive Customer Lifetime Value (pCLV) & Segmentation Engine**. It facilitates the transition from raw transactional data to AI-driven marketing segments, specifically focusing on RFM (Recency, Frequency, Monetary) metrics and churn prediction.
+
+```sql
+-- --- 
+-- 1. Unified Customer Profile
+-- Aggregates core identity and demographic data for model features
+-- ---
+CREATE TABLE marketing_customers (
+    customer_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    email VARCHAR(255) UNIQUE NOT NULL,
+    external_platform_id VARCHAR(100), -- Integration ID (e.g., Shopify, BigCommerce)
+    acquisition_source VARCHAR(100),    -- e.g., 'Paid Search', 'Referral'
+    total_historic_spend DECIMAL(15, 2) DEFAULT 0.00,
+    total_order_count INTEGER DEFAULT 0,
+    first_purchase_at TIMESTAMP WITH TIME ZONE,
+    last_purchase_at TIMESTAMP WITH TIME ZONE,
+    is_unsubscribed BOOLEAN DEFAULT FALSE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- --- 
+-- 2. Predictive Analytics & CLV Scores
+-- Stores the output of AI/ML models (e.g., Propensity models, Churn risk)
+-- ---
+CREATE TABLE customer_predictive_scores (
+    customer_id UUID PRIMARY KEY REFERENCES marketing_customers(customer_id),
+    predicted_ltv_next_12m DECIMAL(15, 2), -- The "Predicted Lifetime Value"
+    churn_probability DECIMAL(5, 4),        -- Risk score from 0.0000 to 1.0000
+    predicted_purchase_count_12m FLOAT,
+    average_days_between_purchases FLOAT,
+    model_version VARCHAR(50),              -- Tracks which AI iteration generated this
+    last_updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- --- 
+-- 3. Dynamic Segments
+-- Definitions for "Targeted Email Campaigns" based on pCLV thresholds
+-- ---
+CREATE TABLE customer_segments (
+    segment_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name VARCHAR(100) NOT NULL,             -- e.g., 'VIP / High LTV', 'At-Risk Loyalists'
+    description TEXT,
+    -- Segmentation Logic (stored as JSON for flexibility in query builders)
+    criteria_json JSONB NOT NULL,           
+    is_automated_sync_enabled BOOLEAN DEFAULT TRUE,
+    created_by UUID,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- --- 
+-- 4. Segment Membership (The "Junction" Table)
+-- Efficiently tracks which customers belong to which segments for real-time targeting
+-- ---
+CREATE TABLE segment_membership (
+    segment_id UUID REFERENCES customer_segments(segment_id) ON DELETE CASCADE,
+    customer_id UUID REFERENCES marketing_customers(customer_id) ON DELETE CASCADE,
+    joined_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    PRIMARY KEY (segment_id, customer_id)
+);
+
+-- --- 
+-- 5. RFM snapshots (Recency, Frequency, Monetary)
+-- Pre-calculated features used by AI models for standard clustering
+-- ---
+CREATE TABLE customer_rfm_metrics (
+    customer_id UUID PRIMARY KEY REFERENCES marketing_customers(customer_id),
+    recency_score INTEGER,    -- Usually 1-5 scale
+    frequency_score INTEGER,  -- Usually 1-5 scale
+    monetary_score INTEGER,   -- Usually 1-5 scale
+    raw_recency_days INTEGER,
+    calculated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- --- 
+-- 6. Indices for High-Speed Campaign Filtering
+-- Essential for segmenting millions of customers with <200ms latency
+-- ---
+CREATE INDEX idx_customer_predictive_ltv ON customer_predictive_scores(predicted_ltv_next_12m DESC);
+CREATE INDEX idx_customer_churn_risk ON customer_predictive_scores(churn_probability);
+CREATE INDEX idx_segment_lookup ON segment_membership(customer_id);
+CREATE INDEX idx_customer_spend_freq ON marketing_customers(total_historic_spend, total_order_count);
+```
+
+### Key Architectural Features:
+
+1.  **AI-Generated Predictive Layer:**
+    *   The `customer_predictive_scores` table decouples raw historical data from forecasts. This allows the AI model to run asynchronously (batch processing) and update `predicted_ltv_next_12m` without locking the primary customer table.
+2.  **Churn Risk Integration:**
+    *   Following the research context, this schema includes `churn_probability`. Marketing managers can create segments for "High Value, High Churn Risk" to trigger win-back email automations before the customer is lost.
+3.  **Flexible Segment Logic:**
+    *   The `customer_segments.criteria_json` column allows the platform to store complex rules (e.g., `LTV > 500 AND country = 'US'`). This supports both simple UI-driven rules and advanced data-science-driven clustering.
+4.  **RFM Feature Store:**
+    *   The `customer_rfm_metrics` table acts as a feature store. By pre-calculating Recency, Frequency, and Monetary scores, the ranking and segmentation engine can work instantly without recalculating expensive aggregates across the entire order history.
+5.  **External Sync Readiness:**
+    *   `external_platform_id` and `is_automated_sync_enabled` facilitate seamless integration with CRM and email tools (Klaviyo, HubSpot), meeting the technical requirement for automated synchronization.
+
+--------------------------------------------------
+
+User Story: As a data analyst, I want a dashboard that correlates my social media ad spend with real-time conversion trends so that I can automatically reallocate budget to the highest-performing channels.
+Summary of Search Result: Based on the search results, here is a summary of platforms and tools relevant to building a system that correlates ad spend with conversions for automated budget reallocation. They are categorized by their primary technical approach.
+
+### 1. AI-Driven Budget Automation Platforms
+These tools use machine learning to analyze performance and automatically shift budgets.
+*   **Smartly.io (Predictive Budget Allocation)**: A dedicated platform for automated, cross-channel budget optimization. It uses AI to analyze real-time data, run pre-launch simulations, and dynamically shift spend to top-performing campaigns and channels. It's an all-in-one solution with a unified dashboard.
+*   **Cometly**: An attribution platform with an AI-powered recommendation engine. It provides specific suggestions for budget shifts and creative adjustments. It emphasizes server-side tracking for data accuracy and syncs enriched conversion data back to ad platforms.
+
+### 2. Attribution & Analytics Platforms
+These tools focus on connecting ad spend to business outcomes (revenue, leads) to inform manual or semi-automated decisions.
+*   **Northbeam**: Combines multi-touch attribution with media mix modeling (MMM) and machine learning. Offers scenario planning to model budget allocations before execution.
+*   **Triple Whale**: Geared towards e-commerce (especially Shopify), it focuses on profit-based reporting by integrating product costs. It offers multi-channel attribution and creative analytics.
+*   **Ruler Analytics**: Designed for B2B/lead generation, it provides closed-loop attribution by connecting marketing touchpoints to closed revenue in CRMs like Salesforce and HubSpot.
+*   **Singular**: Built for mobile app marketing, it handles SKAdNetwork for iOS attribution and includes fraud prevention.
+
+### 3. Data Aggregation & Dashboarding Tools
+These are foundational tools for building a unified view of cross-channel data, which can be connected to downstream automation systems.
+*   **Funnel.io**: A marketing data hub that aggregates and normalizes data from 500+ platforms (ads, analytics, CRM). It outputs clean data to data warehouses (BigQuery, Snowflake) or BI tools for further analysis and modeling.
+*   **Supermetrics**: A data pipeline tool that automates data transfers from marketing platforms into spreadsheets, data warehouses, or Looker Studio for reporting.
+*   **Reporting Ninja, Databox, Klipfolio, Whatagraph**: Dashboarding/BI tools that pull data from multiple sources into unified, client-ready reports. They offer white-labeling and automation but are primarily for visualization, not direct budget automation.
+
+### 4. Specialized/Meta-Focused Tools
+*   **Dancing Chicken**: A full-service Meta Ads management solution that includes a real-time dashboard and hands-on optimization, targeting higher ad spends with custom KPI tracking.
+
+### Technical Considerations for Implementation
+*   **For Full Automation:** Platforms like **Smartly.io** or **Cometly** offer the most direct path, with built-in AI controllers that can execute budget changes via API.
+*   **For Custom/Build-Your-Own:** Use a data aggregator (**Funnel.io**, **Supermetrics**) to pipe clean, normalized data into a data warehouse. Your team can then build custom attribution models, dashboards (in Looker Studio, Tableau), and potentially trigger automated rules through ad platform APIs or workflow tools.
+*   **Key Feature to Evaluate:** Look for **server-side tracking**, **Conversion API integrations**, and support for **multiple attribution models** to ensure data accuracy and a complete view of the customer journey.
+
+**In short:** For a ready-made automated solution, evaluate **Smartly.io** or **Cometly**. To build a custom data pipeline and analytics layer, start with an aggregator like **Funnel.io** and connect it to your BI and orchestration tools.
+
+DB Schema: This SQL schema is designed for a **Real-Time Ad Spend & Conversion Correlation Engine**. It focuses on normalizing multi-channel data, calculating real-time attribution, and managing the automated budget reallocation lifecycle through an AI-driven decision layer.
+
+```sql
+-- --- 
+-- 1. Marketing Channel & Ad Spend Tracking
+-- Normalizes data from disparate sources (Meta, Google, TikTok)
+-- ---
+CREATE TABLE ad_channels (
+    channel_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    platform_name VARCHAR(50) NOT NULL, -- 'Meta', 'Google Ads', 'TikTok'
+    account_id VARCHAR(100) NOT NULL,
+    currency CHAR(3) DEFAULT 'USD',
+    is_automation_enabled BOOLEAN DEFAULT FALSE,
+    daily_budget_limit DECIMAL(15, 2),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE TABLE ad_spend_daily (
+    spend_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    channel_id UUID REFERENCES ad_channels(channel_id),
+    campaign_external_id VARCHAR(100) NOT NULL,
+    campaign_name VARCHAR(255),
+    spend_amount DECIMAL(15, 2) NOT NULL,
+    impressions INTEGER,
+    clicks INTEGER,
+    log_date DATE NOT NULL,
+    fetched_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    UNIQUE(channel_id, campaign_external_id, log_date)
+);
+
+-- --- 
+-- 2. Real-Time Conversion & Attribution
+-- Connects conversion events (Web/Server-side) back to ad touchpoints
+-- ---
+CREATE TABLE conversions (
+    conversion_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    external_order_id VARCHAR(100) UNIQUE,
+    revenue DECIMAL(15, 2) NOT NULL,
+    attribution_source VARCHAR(100),       -- Source from UTM tracking
+    utm_campaign VARCHAR(255),
+    utm_medium VARCHAR(100),
+    click_id VARCHAR(255),                 -- fbclid, gclid, etc.
+    converted_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    processed_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- --- 
+-- 3. Correlation & Performance Analytics
+-- The "Brain" table that correlates spend with converted revenue
+-- ---
+CREATE VIEW channel_performance_realtime AS
+SELECT 
+    c.channel_id,
+    c.platform_name,
+    SUM(s.spend_amount) as total_spend,
+    SUM(conv.revenue) as total_revenue,
+    (SUM(conv.revenue) / NULLIF(SUM(s.spend_amount), 0)) as current_roas,
+    (SUM(s.clicks) / NULLIF(SUM(s.impressions), 0)) as ctr
+FROM ad_channels c
+LEFT JOIN ad_spend_daily s ON c.channel_id = s.channel_id AND s.log_date = CURRENT_DATE
+LEFT JOIN conversions conv ON c.platform_name = conv.attribution_source 
+    AND conv.converted_at >= CURRENT_DATE
+GROUP BY c.channel_id, c.platform_name;
+
+-- --- 
+-- 4. Budget Reallocation Logistics
+-- Tracks AI recommendations to shift funds between channels
+-- ---
+CREATE TABLE budget_reallocation_logs (
+    reallocation_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    from_channel_id UUID REFERENCES ad_channels(channel_id),
+    to_channel_id UUID REFERENCES ad_channels(channel_id),
+    amount_shifted DECIMAL(15, 2) NOT NULL,
+    trigger_reason TEXT,                   -- e.g., 'ROAS > 4.0 on Meta while Google < 2.0'
+    automation_status VARCHAR(50),         -- 'pending_approval', 'executed', 'failed'
+    external_api_response_code INTEGER,    -- Response from Ad Platform API
+    executed_at TIMESTAMP WITH TIME ZONE
+);
+
+-- --- 
+-- 5. Automation Rules & Thresholds
+-- Allows analysts to set the "Guardrails" for the AI
+-- ---
+CREATE TABLE automation_rules (
+    rule_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    channel_id UUID REFERENCES ad_channels(channel_id),
+    rule_type VARCHAR(50),                 -- 'increase_budget', 'pause_campaign'
+    metric_target VARCHAR(50),             -- 'ROAS', 'CPA', 'CTR'
+    threshold_value DECIMAL(10, 2),
+    action_percentage FLOAT,               -- e.g., 0.10 for a 10% budget increase
+    is_active BOOLEAN DEFAULT TRUE
+);
+
+-- --- 
+-- 6. Performance Indices
+-- Optimized for real_time dashboard updates and API triggers
+-- ---
+CREATE INDEX idx_spend_date ON ad_spend_daily(log_date, channel_id);
+CREATE INDEX idx_conversion_time ON conversions(converted_at, attribution_source);
+CREATE INDEX idx_utm_mapping ON conversions(utm_campaign, attribution_source);
+```
+
+### Key Architectural Features:
+
+1.  **Multi-Channel Normalization:**
+    *   The `ad_channels` and `ad_spend_daily` tables allow for a unified view of spend regardless of the platform (Meta vs. Google). This is crucial for the "All-in-one" dashboard requirement.
+2.  **Real-Time Correlation View:**
+    *   The `channel_performance_realtime` view acts as the logic engine. It joins daily spend logs with real-time conversion data, calculating the **Current ROAS** (Return on Ad Spend) on the fly to inform the analyst's dashboard.
+3.  **Closed-Loop Automation:**
+    *   The `budget_reallocation_logs` table provides a "Paper Trail." It records exactly why funds were moved (e.g., from an underperforming Google campaign to a high-performing Meta campaign) and whether the API call to the ad platform succeeded.
+4.  **Guardrails & Thresholds:**
+    *   The `automation_rules` table ensures the AI doesn't act in a black box. Data analysts can define specific thresholds (e.g., "Only move budget if ROAS is > 3.0") to maintain control over the automated reallocation.
+5.  **Attribution Mapping:**
+    *   The `conversions` table is built to ingest data from server-side APIs (CAPI) or standard UTM tracking, allowing the system to match expensive ad clicks to actual completed checkouts in real-time.
+
+--------------------------------------------------
+
