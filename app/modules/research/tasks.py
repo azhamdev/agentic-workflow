@@ -1,14 +1,13 @@
 from weasyprint import HTML
 from markdown import markdown
 
-from methods import generate_user_stories, search_web, generate_db_schema, generate_report
+from .methods import generate_user_stories, search_web, generate_db_schema, generate_report
+from app.celery_app import celery_app
 
+from time import sleep
 
-def research():
-    user_story= "i want to have a website to sell my products online, with features like product listing, shopping cart, and payment processing."
+def research(user_story:str):
     research_context = ""
-    
-    # Asumsi fungsi ini mengembalikan objek/list dari user stories
     userstories = generate_user_stories(user_story)
 
     for user_story in userstories.user_story:
@@ -79,5 +78,6 @@ def research():
     except Exception as e:
         print(f"Gagal menyimpan file: {e}")
 
-def research_task():
-    research()
+@celery_app.task
+def research_task(user_story:str):
+    research(user_story)

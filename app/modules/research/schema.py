@@ -6,3 +6,7 @@ class InterviewsSchema(BaseModel):
 
 class UserStorySchema(BaseModel):
     user_story: list[str] = Field(description="list of 3 user stories for a proposed SaaS feature")
+
+
+class ResearchInput(BaseModel):
+    user_story: str
