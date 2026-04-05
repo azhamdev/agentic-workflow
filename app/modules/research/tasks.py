@@ -1,10 +1,15 @@
-from weasyprint import HTML
 from markdown import markdown
+from weasyprint import HTML
 
-from .methods import generate_user_stories, search_web, generate_db_schema, generate_report
 from app.celery_app import celery_app
 
-from time import sleep
+from .methods import (
+    generate_db_schema,
+    generate_report,
+    generate_user_stories,
+    search_web,
+)
+
 
 def research(user_story:str):
     research_context = ""
